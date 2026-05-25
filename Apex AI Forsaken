@@ -1,0 +1,383 @@
+-- =============================================================================
+-- THE FORSAKEN COMPACT "COMPETITIVE SQUAD-WIPE" ENGINE
+-- All-in-one setup. Auto-detects playstyle and features full stamina pools!
+-- =============================================================================
+
+local PathfindingService = game:GetService("PathfindingService")
+local Players = game:GetService("Players")
+
+local npc = script.Parent
+local humanoid = npc:WaitForChild("Humanoid")
+local rootPart = npc:WaitForChild("HumanoidRootPart")
+
+-- 🔍 DYNAMIC CHARACTER IDENTITY DETECTOR
+local function getActiveKillerName()
+	local npcName = npc.Name
+	local validKillers = {"Slasher", "Coolkid", "John Doe", "Noli", "666", "Nosferatu", "1x1x1x1"}
+	for _, name in ipairs(validKillers) do
+		if string.lower(npcName) == string.lower(name) then
+			return name
+		end
+	end
+	return "Slasher" -- Default aggressive fallback
+end
+
+-- ⚡ COMPETITIVE MECHANICAL BALANCING
+local ATTACK_RANGE = 5.2
+local LUNGE_RANGE = 14.0
+local WALK_SPEED = 16.5
+local SPRINT_SPEED = 22.5
+local LOW_HEALTH_THRESHOLD = 40 
+
+-- SYSTEM & STAMINA STATES
+local aiActive = false
+local currentTarget = nil
+local isDodging = false
+local isPunishing = false
+local trapCooldown = false
+
+local killerStamina = 100
+local isExhausted = false
+
+--------------------------------------------------------------------------------
+-- AUTO-GENERATING CHALLENGE HUD
+--------------------------------------------------------------------------------
+local function deployUserInterface(player)
+	local playerGui = player:WaitForChild("PlayerGui", 5)
+	if not playerGui then return end
+	if playerGui:FindFirstChild("SweatEngineHUD") then playerGui.SweatEngineHUD:Destroy() end
+	
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "SweatEngineHUD"
+	screenGui.ResetOnSpawn = false
+	
+	local button = Instance.new("TextButton")
+	button.Size = UDim2.new(0, 240, 0, 55)
+	button.Position = UDim2.new(0.02, 0, 0.85, 0)
+	button.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
+	button.Text = "CHALLENGE AI: DEACTIVATED"
+	button.TextColor3 = Color3.fromRGB(255, 255, 255)
+	button.Font = Enum.Font.GothamBlack
+	button.TextSize = 13
+	button.BorderSizePixel = 0
+	button.Parent = screenGui
+	
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = button
+	
+	button.MouseButton1Click:Connect(function()
+		aiActive = not aiActive
+		if aiActive then
+			local currentStyle = getActiveKillerName()
+			local playstyleLabel = (currentStyle == "John Doe") and "TRAPPER LOCKDOWN" or "KILLING MACHINE"
+			button.Text = "AI: ACTIVE (" .. string.upper(playstyleLabel) .. ")"
+			button.BackgroundColor3 = Color3.fromRGB(0, 140, 40)
+			print("👹 [BEAST AI] Playing: " .. currentStyle .. " | Playstyle Mode: " .. playstyleLabel)
+		else
+			button.Text = "CHALLENGE AI: DEACTIVATED"
+			button.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
+			currentTarget = nil
+			humanoid:MoveTo(rootPart.Position)
+		end
+	end)
+	screenGui.Parent = playerGui
+end
+
+Players.PlayerAdded:Connect(deployUserInterface)
+for _, p in ipairs(Players:GetPlayers()) do deployUserInterface(p) end
+
+--------------------------------------------------------------------------------
+-- DYNAMIC STAMINA MANAGER
+--------------------------------------------------------------------------------
+local function manageStaminaSystems(isChasing)
+	if isChasing and killerStamina > 0 and not isExhausted then
+		-- Drain stamina frame by frame during high-speed chases
+		killerStamina = math.max(0, killerStamina - 0.4)
+		if killerStamina <= 0 then
+			isExhausted = true
+			print("⚠️ [STAMINA] Killer exhausted! Forcing walk speed reset.")
+		end
+	else
+		-- Recover stamina when walking or idling
+		killerStamina = math.min(100, killerStamina + 0.6)
+		if isExhausted and killerStamina >= 40 then
+			isExhausted = false -- Recovery breakpoint met
+			print("🔋 [STAMINA] Killer stamina recovered. Ready to sprint.")
+		end
+	end
+end
+
+--------------------------------------------------------------------------------
+-- STUN EVASION & FLASHLIGHT RADAR
+--------------------------------------------------------------------------------
+local function scanForSquadThreats()
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player.Character
+		if char and char ~= npc and char:FindFirstChild("HumanoidRootPart") then
+			local dist = (rootPart.Position - char.HumanoidRootPart.Position).Magnitude
+			if dist <= 15 then
+				local targetHum = char:FindFirstChildOfClass("Humanoid")
+				if targetHum then
+					local playingAnims = targetHum:GetPlayingAnimationTracks()
+					for _, anim in ipairs(playingAnims) do
+						local name = string.lower(anim.Name)
+						if string.find(name, "pallet") or string.find(name, "stun") or string.find(name, "throw") then
+							return char.HumanoidRootPart.Position, "Stun"
+						end
+					end
+					if char:FindFirstChild("Flashlight") or char:FindFirstChild("BlindItem") then
+						if dist <= 10 then return char.HumanoidRootPart.Position, "Blind" end
+					end
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
+local function executeSweatDodge(dangerPos, threatType)
+	if isDodging then return end
+	isDodging = true
+	local preservedSpeed = humanoid.WalkSpeed
+	
+	if threatType == "Stun" then
+		local escapeDirection = (rootPart.Position - dangerPos).Unit
+		humanoid.WalkSpeed = 38 
+		local targetDodgePos = rootPart.Position + (escapeDirection * 13)
+		for i = 1, 4 do humanoid:MoveTo(targetDodgePos) task.wait() end
+		task.wait(0.2)
+	elseif threatType == "Blind" then
+		local flankDirection = Vector3.new(-dangerPos.Z, dangerPos.Y, dangerPos.X).Unit
+		humanoid.WalkSpeed = 30
+		local targetDodgePos = rootPart.Position + (flankDirection * 8)
+		for i = 1, 3 do humanoid:MoveTo(targetDodgePos) task.wait() end
+	end
+	
+	humanoid.WalkSpeed = preservedSpeed
+	isDodging = false
+end
+
+--------------------------------------------------------------------------------
+-- ANTI-SWARM TARGET FOCUS LOCK
+--------------------------------------------------------------------------------
+local function evaluateSwarmTargets()
+	local bestTarget = nil
+	local closestDist = math.huge
+	
+	local function isPlayerInLobby(char)
+		if char:FindFirstChild("LobbySpawnTag") or char.HumanoidRootPart.Position.Y > 95 then return true end
+		return false
+	end
+	
+	-- Priority 1: Focus weak links attempting to take hits or bodyblock closeup
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player.Character
+		if char and char ~= npc and char:FindFirstChild("HumanoidRootPart") and not isPlayerInLobby(char) then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 and hum.Health <= LOW_HEALTH_THRESHOLD then
+				if (rootPart.Position - char.HumanoidRootPart.Position).Magnitude <= 45 then return char end
+			end
+		end
+	end
+	
+	-- Priority 2: Standard sticky target-lock validation
+	if currentTarget and currentTarget:FindFirstChild("HumanoidRootPart") then
+		local lockHum = currentTarget:FindFirstChildOfClass("Humanoid")
+		if lockHum and lockHum.Health > 0 and not isPlayerInLobby(currentTarget) then return currentTarget end
+	end
+
+	-- Priority 3: Infinite Map Scan Fallback
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player.Character
+		if char and char ~= npc and char:FindFirstChild("HumanoidRootPart") and not isPlayerInLobby(char) then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local distance = (rootPart.Position - char.HumanoidRootPart.Position).Magnitude
+				if distance < closestDist then
+					closestDist = distance
+					bestTarget = char
+				end
+			end
+		end
+	end
+	return bestTarget
+end
+
+--------------------------------------------------------------------------------
+-- CHARACTER SPECIFIC COMBAT CODES (Coolkid, Noli, Nosferatu Fully Added)
+--------------------------------------------------------------------------------
+local function deployKillerKit(identity, targetChar)
+	if isPunishing then return end
+	isPunishing = true
+	local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+	if not targetRoot then isPunishing = false return end
+	
+	if identity == "Slasher" then
+		humanoid.WalkSpeed = 26
+		local targetHum = targetChar:FindFirstChildOfClass("Humanoid")
+		if targetHum then targetHum.WalkSpeed = 6 end 
+		task.wait(0.35)
+		if targetHum then targetHum.WalkSpeed = 16 end
+		
+	elseif identity == "Coolkid" then
+		-- Walkspeed Override: Total velocity dump on the target loop
+		print("⚡ [KIT] Coolkid triggers Walkspeed Override!")
+		humanoid.WalkSpeed = 31
+		task.wait(1.4)
+		humanoid.WalkSpeed = WALK_SPEED
+		
+	elseif identity == "Noli" then
+		-- Voidstar Pull: Spawns an implosion pulling the survivor backward
+		print("🌌 [KIT] Noli hurls Voidstar projectile!")
+		local targetHum = targetChar:FindFirstChildOfClass("Humanoid")
+		if targetHum and targetChar:FindFirstChild("HumanoidRootPart") then
+			targetHum:TakeDamage(15)
+			-- Pull vector calculation simulating explosion force
+			local pullVector = (rootPart.Position - targetRoot.Position).Unit
+			targetRoot.Position = targetRoot.Position + (pullVector * 6) 
+		end
+		
+	elseif identity == "Nosferatu" then
+		-- Cataclysm: Drops a cutting line zoning tool that ticks high damage
+		print("🦇 [KIT] Nosferatu channels Cataclysm zoning ray!")
+		local targetHum = targetChar:FindFirstChildOfClass("Humanoid")
+		if targetHum then 
+			targetHum:TakeDamage(20)
+			targetHum.WalkSpeed = 10 -- Temporary micro-stagger
+			task.wait(0.5)
+			targetHum.WalkSpeed = 16
+		end
+		
+	elseif identity == "666" then
+		rootPart.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 2.0)
+		
+	elseif identity == "1x1x1x1" then
+		local targetHum = targetChar:FindFirstChildOfClass("Humanoid")
+		if targetHum then targetHum:TakeDamage(20) end
+		
+	elseif identity == "John Doe" then
+		humanoid.WalkSpeed = 22
+		task.wait(0.15)
+	end
+	
+	isPunishing = false
+end
+
+-- TRAPPER MODES (JOHN DOE ONLY)
+local function executeJohnDoeTrapperSystem(distance)
+	if trapCooldown or distance > 45 or distance < 15 then return end
+	trapCooldown = true
+	
+	local trap = Instance.new("Part")
+	trap.Size = Vector3.new(4.5, 0.6, 4.5)
+	trap.Position = rootPart.Position - Vector3.new(0, 1.5, 0)
+	trap.Anchored = true
+	trap.CanCollide = false
+	trap.BrickColor = BrickColor.new("Rust")
+	trap.Material = Enum.Material.CorrodedMetal
+	trap.Parent = workspace
+	
+	task.spawn(function()
+		while trap.Parent do
+			task.wait(0.1)
+			for _, player in ipairs(Players:GetPlayers()) do
+				local char = player.Character
+				if char and char ~= npc and char:FindFirstChild("HumanoidRootPart") then
+					if (trap.Position - char.HumanoidRootPart.Position).Magnitude <= 4.0 then
+						local victimHum = char:FindFirstChildOfClass("Humanoid")
+						if victimHum then
+							victimHum.WalkSpeed = 0
+							victimHum:TakeDamage(15)
+							task.wait(2.5)
+							victimHum.WalkSpeed = 16
+						end
+						trap:Destroy()
+						break
+					end
+				end
+			end
+		end
+	end)
+	task.delay(8, function() trapCooldown = false end)
+end
+
+--------------------------------------------------------------------------------
+-- PATHFINDING ENGINE
+--------------------------------------------------------------------------------
+local function navigateToCoordinates(destination)
+	local path = PathfindingService:CreatePath({AgentRadius = 2.4, AgentHeight = 5, AgentCanJump = true})
+	path:ComputeAsync(rootPart.Position, destination)
+	
+	if path.Status == Enum.PathStatus.Success then
+		local waypoints = path:GetWaypoints()
+		if #waypoints > 1 then
+			if waypoints[2].Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+			humanoid:MoveTo(waypoints[2].Position)
+		end
+	else
+		humanoid:MoveTo(destination)
+	end
+end
+
+--------------------------------------------------------------------------------
+-- MAIN CORE LOOP
+--------------------------------------------------------------------------------
+task.spawn(function()
+	while true do
+		task.wait(0.01)
+		
+		if aiActive then
+			local activeIdentity = getActiveKillerName()
+			
+			-- ⚡ SQUAD DEFENSE REACTION RUN
+			local dangerSource, threatType = scanForIncomingStuns()
+			if dangerSource then
+				executeSweatDodge(dangerSource, threatType)
+				currentTarget = evaluateSwarmTargets()
+				if currentTarget then deployKillerKit(activeIdentity, currentTarget) end
+			else
+				-- ⚡ STANDARD OFFENSIVE COMBAT RUN
+				currentTarget = evaluateSwarmTargets()
+				
+				if currentTarget then
+					local targetRoot = currentTarget:FindFirstChild("HumanoidRootPart")
+					if targetRoot then
+						local distance = (rootPart.Position - targetRoot.Position).Magnitude
+						local isChasing = (distance <= 60)
+						
+						-- Run Stamina Burn Tick
+						manageStaminaSystems(isChasing)
+						
+						-- Assign Velocity base on Stamina Status
+						if isChasing and not isExhausted then
+							humanoid.WalkSpeed = SPRINT_SPEED
+						else
+							humanoid.WalkSpeed = WALK_SPEED
+						end
+						
+						-- Trapper Logic Trigger Check
+						if activeIdentity == "John Doe" then
+							executeJohnDoeTrapperSystem(distance)
+						end
+						
+						-- Engagement Decision Tree
+						if distance <= ATTACK_RANGE then
+							humanoid:MoveTo(targetRoot.Position)
+							local targetHum = currentTarget:FindFirstChildOfClass("Humanoid")
+							if targetHum then targetHum:TakeDamage(35) end 
+							task.wait(0.25)
+						elseif distance <= LUNGE_RANGE then
+							deployKillerKit(activeIdentity, currentTarget)
+						else
+							navigateToCoordinates(targetRoot.Position)
+						end
+					end
+				else
+					manageStaminaSystems(false) -- Recover when idle
+					humanoid:MoveTo(rootPart.Position)
+				end
+			end
+		end
+	end
+end)
